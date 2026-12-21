@@ -622,7 +622,12 @@ mod tests {
         }
         fn run(&mut self) -> Result<(), String> {
             self.runs += 1;
-            std::hint::black_box((0..1000u64).sum::<u64>());
+            // Busy-wait long enough for every platform's clock to see it
+            // (Windows' resolution is 100 ns; a trivial loop can read 0).
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_micros(200) {
+                std::hint::spin_loop();
+            }
             Ok(())
         }
         fn verify(&mut self) -> Result<(), String> {
