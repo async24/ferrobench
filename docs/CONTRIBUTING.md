@@ -22,6 +22,24 @@ anti-gaming hardening are all welcome.
 5. **Keep it portable.** Use `cfg` gates for OS-specific code and provide a
    fallback. CI builds on Linux, macOS and Windows.
 
+## Pull requests and releases
+
+All changes go through pull requests; `main` is protected and only
+accepts changes whose CI checks pass (build, tests, clippy and a smoke
+run on Linux, macOS and Windows, plus the docs build).
+
+1. Branch from `main` (`git switch -c my-change`), commit, push, and open
+   a pull request (`gh pr create`).
+2. CI runs on the pull request. Fix anything it reports.
+3. Merge. CI runs again on `main` and, when it passes, builds release
+   binaries for Linux, Windows and macOS (x86_64 and ARM64 each) and
+   publishes them as a GitHub release tagged `v<version>-build.<run>`,
+   with notes generated from the merged pull requests.
+
+Bump `version` in `Cargo.toml` for notable releases. A workload change
+must also bump `WORKLOAD_VERSION` (see the ground rules above) and say so
+in the pull request.
+
 ## Development workflow
 
 ```sh

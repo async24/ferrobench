@@ -1,8 +1,15 @@
 name: CI
 
+# Pull requests are tested. Every push to main (i.e. every merged pull
+# request) is tested again and, if everything passes, built for every
+# platform and published as a GitHub release.
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -16,7 +23,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -39,9 +46,114 @@ jobs:
   docs:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Build documentation
         run: cargo doc --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
+
+  # ---------------------------------------------------------------------
+  # Release builds: only for pushes to main, only after every test passed.
+  # ---------------------------------------------------------------------
+  build-release:
+    name: build ${{ matrix.target }}
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, docs]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds use the oldest supported Ubuntu, so the binaries
+          # link against an older glibc and run on more distributions.
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest }
+          - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
+          - { target: aarch64-apple-darwin, runner: macos-latest }
+          # Intel Macs: cross-compiled on the Apple Silicon runner.
+          - { target: x86_64-apple-darwin, runner: macos-latest }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          name="ferrobench-${version}-build.${{ github.run_number }}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          ext=""
+          if [[ "${{ matrix.target }}" == *windows* ]]; then ext=".exe"; fi
+          cp "target/${{ matrix.target }}/release/ferrobench$ext" \
+             "target/${{ matrix.target }}/release/ferrobench-gui$ext" \
+             README.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          cd dist
+          if [[ "${{ matrix.target }}" == *windows* ]]; then
+            7z a -tzip "$name.zip" "$name" > /dev/null
+          else
+            tar czf "$name.tar.gz" "$name"
+          fi
+          rm -rf "$name"
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: build-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag="v${version}-build.${{ github.run_number }}"
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          cat > notes.md <<EOF
+          Automated build of commit ${GITHUB_SHA::7} on \`main\`, made after every test passed on Linux, macOS and Windows.
+
+          | Platform | Download |
+          |---|---|
+          | Linux x86_64 | \`*-x86_64-unknown-linux-gnu.tar.gz\` |
+          | Linux ARM64 | \`*-aarch64-unknown-linux-gnu.tar.gz\` |
+          | Windows x86_64 | \`*-x86_64-pc-windows-msvc.zip\` |
+          | Windows ARM64 | \`*-aarch64-pc-windows-msvc.zip\` |
+          | macOS Apple Silicon | \`*-aarch64-apple-darwin.tar.gz\` |
+          | macOS Intel | \`*-x86_64-apple-darwin.tar.gz\` |
+
+          Each archive contains \`ferrobench\` (command line) and \`ferrobench-gui\` (desktop app). Verify downloads against \`SHA256SUMS\`.
+
+          The macOS binaries are not notarised: the first time, right-click the app and choose *Open*, or run \`xattr -d com.apple.quarantine ferrobench ferrobench-gui\`.
+
+          Scores are comparable only between builds with the same workload version (shown in each report).
+          EOF
+          gh release create "$tag" \
+            --target "$GITHUB_SHA" \
+            --title "ferrobench ${version} (build ${{ github.run_number }})" \
+            --notes-file notes.md \
+            --generate-notes \
+            --latest \
+            ./*.tar.gz ./*.zip SHA256SUMS
