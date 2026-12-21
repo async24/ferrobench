@@ -33,7 +33,24 @@ rendering live.
 * **Auditable.** Every report records the build, the system, the seed,
   every timed sample and every warning.
 
-## Quick start
+## Download
+
+Prebuilt binaries for every merged change are on the
+[Releases page](https://github.com/async24/ferrobench/releases/latest):
+
+| Platform | Archive |
+|---|---|
+| Linux x86_64 / ARM64 | `…-x86_64-unknown-linux-gnu.tar.gz` / `…-aarch64-unknown-linux-gnu.tar.gz` |
+| Windows x86_64 / ARM64 | `…-x86_64-pc-windows-msvc.zip` / `…-aarch64-pc-windows-msvc.zip` |
+| macOS Apple Silicon / Intel | `…-aarch64-apple-darwin.tar.gz` / `…-x86_64-apple-darwin.tar.gz` |
+
+Each archive contains `ferrobench` (command line) and `ferrobench-gui`
+(desktop app). Check downloads against the release's `SHA256SUMS`. The
+macOS builds are not notarised: right-click → *Open* the first time, or
+run `xattr -d com.apple.quarantine ferrobench ferrobench-gui`.
+
+## Build from source
+
 
 ```sh
 git clone https://github.com/async24/ferrobench.git
