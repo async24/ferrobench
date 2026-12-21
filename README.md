@@ -36,7 +36,7 @@ rendering live.
 ## Quick start
 
 ```sh
-git clone <repository-url> ferrobench
+git clone https://github.com/async24/ferrobench.git
 cd ferrobench
 cargo build --release
 ./target/release/ferrobench-gui     # desktop app
