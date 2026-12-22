@@ -75,6 +75,13 @@ struct Cli {
     #[arg(long)]
     iterations: Option<usize>,
 
+    /// Submit the result to the public leaderboard at ferrobench.dev under
+    /// this nickname (leave the name out to submit anonymously). Needs a
+    /// complete run with the default settings and an official release build.
+    #[cfg(feature = "submit")]
+    #[arg(long, value_name = "NICKNAME", num_args = 0..=1, default_missing_value = "")]
+    submit: Option<String>,
+
     /// List the tests that would run and exit.
     #[arg(long)]
     list: bool,
@@ -148,6 +155,23 @@ impl SuiteObserver for Console {
 }
 
 fn run(cli: Cli) -> io::Result<ExitCode> {
+    // Fail before a two-minute run, not after it.
+    #[cfg(feature = "submit")]
+    if cli.submit.is_some() {
+        if !ferrobench::submit::can_sign() {
+            return Err(io::Error::other(
+                "--submit needs an official release build (see the README)",
+            ));
+        }
+        if cli.quick
+            || !cli.categories.is_empty()
+            || cli.iterations.is_some()
+            || cli.threads.is_some()
+            || cli.storage_size != DEFAULT_STORAGE_MIB
+        {
+            return Err(io::Error::other("--submit needs a full run with the default settings"));
+        }
+    }
     let categories: Vec<Category> = if cli.categories.is_empty() {
         Category::ALL.to_vec()
     } else {
@@ -191,7 +215,7 @@ fn run(cli: Cli) -> io::Result<ExitCode> {
         }
     }
 
-    let json = serde_json::to_string_pretty(&report).map_err(io::Error::other)?;
+    let json = report::to_json(&report).map_err(io::Error::other)?;
     if let Some(path) = &cli.output {
         std::fs::write(path, &json)?;
         eprintln!("\nJSON report written to {}", path.display());
@@ -200,6 +224,17 @@ fn run(cli: Cli) -> io::Result<ExitCode> {
         println!("{json}");
     } else if !cli.print_reference {
         report::print_summary(&mut io::stdout().lock(), &report)?;
+    }
+
+    #[cfg(feature = "submit")]
+    if let Some(nickname) = &cli.submit {
+        match ferrobench::submit::submit(&report, nickname) {
+            Ok(url) => eprintln!("\nSubmitted: {url}"),
+            Err(e) => {
+                eprintln!("\nNot submitted: {e}");
+                return Ok(ExitCode::FAILURE);
+            }
+        }
     }
 
     Ok(if report.summary.status == ScoreStatus::Invalid {

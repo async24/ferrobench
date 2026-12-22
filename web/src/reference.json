@@ -1,0 +1,33 @@
+{
+  "workload_version": 3,
+  "tests": {
+    "cpu.st.sha256": 288310000.0,
+    "cpu.st.lz": 288320000.0,
+    "cpu.st.sieve": 739240000.0,
+    "cpu.st.matmul": 11692000000.0,
+    "cpu.st.nbody": 182430000.0,
+    "cpu.st.sort": 19488000.0,
+    "cpu.st.parse": 520930000.0,
+    "cpu.mt.sha256": 2220500000.0,
+    "cpu.mt.lz": 2805600000.0,
+    "cpu.mt.sieve": 7171900000.0,
+    "cpu.mt.matmul": 85011000000.0,
+    "cpu.mt.nbody": 1574300000.0,
+    "cpu.mt.sort": 208550000.0,
+    "cpu.mt.parse": 4823700000.0,
+    "mem.copy": 25935000000.0,
+    "mem.scale": 17958000000.0,
+    "mem.add": 19855000000.0,
+    "mem.triad": 19800000000.0,
+    "mem.latency": 12796000.0,
+    "gpu.fma": 8373700000000.0,
+    "gpu.bandwidth": 193690000000.0,
+    "gpu.transfer": 4935600000.0,
+    "gpu.raymarch": 28.76,
+    "gpu.particles": 29.88,
+    "storage.seq_read": 1412800000.0,
+    "storage.rand_read_4k": 14611.0,
+    "storage.seq_write": 1051300000.0,
+    "storage.rand_write_4k": 20600.0
+  }
+}

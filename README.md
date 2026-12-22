@@ -71,6 +71,7 @@ Cargo features (all on by default):
 | Feature | Adds | Build without it |
 |---|---|---|
 | `gpu` | the GPU category (wgpu) | `cargo build --release --no-default-features` (GPU reported as skipped, CLI only) |
+| `submit` | signed reports and leaderboard submission | `cargo build --release --no-default-features --features gui` |
 | `gui` | the `ferrobench-gui` desktop app (egui / eframe) | `cargo build --release --no-default-features --features gpu` |
 
 ## The desktop app
@@ -97,6 +98,19 @@ reference machine.
 
 Options for automation: `ferrobench-gui --start [--quick] [--only gpu,cpu]
 [--json report.json] [--exit] [--screenshots DIR]`.
+
+## Leaderboard
+
+Results can be published on [ferrobench.dev](https://ferrobench.dev). Press
+**Submit to leaderboard** on the app's results screen, run
+`ferrobench --submit NICKNAME`, or upload a saved JSON report on the site.
+Nothing is sent unless you ask for it.
+
+Only complete runs with the default settings from an
+[official release](https://github.com/async24/ferrobench/releases) are
+accepted. Those builds sign their reports, so edited files are rejected.
+Self-compiled builds work the same but cannot submit. The published report
+contains your scores, CPU, GPU, memory size and OS, and no file paths.
 
 ## Usage
 

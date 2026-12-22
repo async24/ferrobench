@@ -53,13 +53,24 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Report verification tests
+        run: node --test
+        working-directory: web
+
   # ---------------------------------------------------------------------
   # Release builds: only for pushes to main, only after every test passed.
   # ---------------------------------------------------------------------
   build-release:
     name: build ${{ matrix.target }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, docs]
+    needs: [test, docs, web]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -79,11 +90,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
+      # No build cache here: it could leak the signing key to pull requests.
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
+        env:
+          # Lets these builds sign reports for the leaderboard (src/submit.rs).
+          FERROBENCH_SIGNING_KEY: ${{ secrets.FERROBENCH_SIGNING_KEY }}
       - name: Package
         shell: bash
         run: |

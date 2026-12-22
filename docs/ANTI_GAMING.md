@@ -168,6 +168,19 @@ exact compiler version and target, the seed, each test's verification
 status, every timed sample, and all flags. A published score can be checked
 for consistency and replayed.
 
+### 10. Signed reports (leaderboard)
+
+**Attack:** edit the exported JSON and submit it to
+[ferrobench.dev](https://ferrobench.dev).
+
+**Defence:** official release builds sign every report with an Ed25519 key
+that is not in the repository, so changing a single character makes the
+report invalid. A plain hash would not help, because anyone could recompute
+it. The server also recalculates every score from the raw samples, accepts
+only complete runs with the default settings, rejects storage results
+measured on a RAM disk or through the OS cache, and accepts each run once.
+Every entry shows its SHA-256 and offers the signed report for download.
+
 ## Known limitations
 
 No user-space benchmark can be fully tamper-proof. ferrobench does **not**
@@ -175,6 +188,10 @@ defend against:
 
 * **A malicious OS, kernel or modified binary.** If the system lies about
   time or edits ferrobench's memory, all bets are off. Build from source.
+* **Extracting the signing key.** The key is inside the release binaries, so
+  a skilled reverse engineer can recover it and sign fake reports. The
+  signature stops edited files, not that. A leaked key can be revoked and
+  suspicious entries can be hidden (see `web/README.md`).
 * **Executable-name detection.** Mitigated only by renaming the binary (see
   above).
 * **Genuine but narrow optimisation that also passes verification.** For

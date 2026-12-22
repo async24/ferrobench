@@ -49,6 +49,15 @@ pub struct Report {
     pub flags: Vec<String>,
 }
 
+/// Serialises a report as pretty-printed JSON, signed if this is an
+/// official release build (see the `submit` module).
+pub fn to_json(report: &Report) -> Result<String, String> {
+    #[cfg(feature = "submit")]
+    return crate::submit::to_json(report);
+    #[cfg(not(feature = "submit"))]
+    serde_json::to_string_pretty(report).map_err(|e| e.to_string())
+}
+
 /// Formats a number with a sensible number of significant digits.
 pub fn fmt_value(v: f64) -> String {
     if !v.is_finite() {

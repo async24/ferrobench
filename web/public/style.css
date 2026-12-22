@@ -1,0 +1,121 @@
+/* Copies the look of ferrobench-gui (src/bin/gui/main.rs): egui's dark theme,
+   its fonts, sizes and spacing. */
+@font-face { font-family: "Ubuntu Light"; src: url("/fonts/Ubuntu-Light.ttf"); font-display: swap; }
+@font-face { font-family: "Hack"; src: url("/fonts/Hack-Regular.ttf"); font-display: swap; }
+
+:root {
+  --bg: #1b1b1b; --card: #1c1c1c; --stripe: #202020; --track: #232323; --line: #3c3c3c;
+  --button: #323232; --hover: #464646; --edit: #0a0a0a;
+  --text: #8c8c8c; --strong: #fff; --control: #d2d2d2;
+  --accent: #ff8c28; --accent-dim: #804614; --ok: #5ac878; --bad: #eb5046; --warn: #f0be3c;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+  color: var(--text); font: 13px/18px "Ubuntu Light", Ubuntu, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+h1, h2, p, table, fieldset { margin: 0; padding: 0; border: 0; font: inherit; }
+a { color: var(--accent); }
+.dim { color: var(--text); } .strong { color: var(--strong); } .accent { color: var(--accent); }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+.mono { font-family: "Hack", monospace; }
+.small { font-size: 9px; line-height: 12px; }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+
+.panel { display: flex; align-items: center; gap: 8px; padding: 0 8px; border-bottom: 1px solid var(--line); }
+header.panel { height: 42px; padding-bottom: 5px; }
+.logo { font-size: 22px; line-height: 26px; color: var(--accent); text-decoration: none; }
+.actions { min-height: 37px; padding-block: 6px; flex-wrap: wrap; }
+.vsep { width: 1px; height: 20px; margin: 0 3px; background: var(--line); }
+
+.button, button {
+  display: inline-block; padding: 1px 8px; border: 0; border-radius: 6px; font: inherit; cursor: pointer;
+  background: var(--button); color: var(--control); text-decoration: none; white-space: nowrap;
+}
+.button:hover, button:hover { background: var(--hover); color: var(--strong); }
+button:disabled { opacity: .5; pointer-events: none; }
+.primary {
+  display: flex; align-items: center; justify-content: center; width: 240px; height: 52px;
+  font-size: 22px; background: #b3621c; color: var(--strong);
+}
+.primary:hover { background: #c76e22; }
+input[type="text"], input[type="search"] {
+  width: 100%; padding: 1px 8px; border: 1px solid transparent; border-radius: 6px;
+  background: var(--edit); color: var(--control); font: inherit; outline: none;
+}
+input:focus { border-color: var(--accent); }
+input::placeholder { color: #5a5a5a; opacity: 1; }
+
+/* A heading over a line, like `section()` in the app. */
+h2 { font-size: 17px; line-height: 20px; color: var(--strong); padding-bottom: 7px; margin-bottom: 7px; border-bottom: 1px solid var(--line); }
+section + section { margin-top: 16px; }
+section p + p, section p + .button, section p + button { margin-top: 7px; }
+
+main { flex: 1; display: flex; flex-direction: column; }
+
+/* Leaderboard: the 400 px side panel of the "Running" screen. */
+.split { flex: 1; display: grid; grid-template-columns: 400px minmax(0, 1fr); }
+.side { padding: 9px 8px 16px; border-right: 1px solid var(--line); }
+.content { padding: 9px 8px 16px; min-width: 0; }
+.radio { display: flex; align-items: center; gap: 6px; min-height: 22px; cursor: pointer; }
+.radio:hover { color: var(--strong); }
+.radio input { appearance: none; width: 14px; height: 14px; margin: 0; border-radius: 50%; background: var(--button); cursor: inherit; }
+.radio input:checked { background: radial-gradient(circle, var(--accent) 0 3.5px, var(--button) 4px); }
+
+table { border-collapse: collapse; }
+td, th { padding: 0 12px 0 0; height: 25px; text-align: left; font-weight: inherit; white-space: nowrap; }
+td:first-child, th:first-child { padding-left: 2px; }
+tr.odd { background: var(--stripe); }
+.board { width: 100%; table-layout: fixed; }
+.board td { overflow: hidden; text-overflow: ellipsis; }
+.board th { color: var(--accent); }
+.board tbody tr { cursor: pointer; }
+.board tbody tr:hover { background: #2a2a2a; }
+.board .rank { width: 48px; } .board .score { width: 160px; } .board .date { width: 88px; } .board .name { width: 17%; } .board .os { width: 15%; }
+.board a { color: var(--strong); text-decoration: none; }
+.meter { display: flex; align-items: center; gap: 8px; }
+.meter > span { width: 36px; }
+.pager { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+
+/* A run: the "Results" screen. */
+.columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 8px 8px 16px; }
+.card { padding: 16px; border: 1px solid var(--line); border-radius: 4px; background: var(--card); }
+.card .big { font-size: 72px; line-height: 82px; color: var(--accent); }
+.bar { display: grid; grid-template-columns: 130px minmax(0, 1fr) 62px; gap: 8px; align-items: center; min-height: 22px; margin-bottom: 3px; }
+.bar.main { min-height: 26px; margin-bottom: 4px; }
+.bar > :first-child { text-align: center; }
+.track { position: relative; flex: 1; height: 12px; border-radius: 3px; background: var(--track); }
+.fill { height: 100%; border-radius: 3px; background: var(--accent-dim); }
+.main .track { height: 22px; } .main .fill, .meter .fill { background: var(--accent); }
+.main .mono { font-size: 18px; color: var(--strong); }
+.ref { position: absolute; top: -2px; bottom: -2px; width: 1px; background: #fff; }
+.flag { display: flex; gap: 8px; margin-bottom: 3px; }
+.grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0 0 4px; }
+.grid dd { margin: 0; overflow-wrap: anywhere; }
+.tests td:first-child .mono { margin-right: 8px; }
+
+.message { padding: 9px 8px; }
+.narrow { max-width: 640px; padding: 9px 8px 16px; }
+.drop { display: grid; place-items: center; gap: 8px; min-height: 130px; margin-bottom: 12px; padding: 16px; border-radius: 4px; background: #161616; text-align: center; cursor: pointer; }
+.drop.over, .drop:focus-within { outline: 1px solid var(--accent); }
+.drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.field { display: block; margin-bottom: 12px; }
+.field input { margin-top: 4px; max-width: 280px; display: block; }
+
+@media (max-width: 1000px) {
+  .split, .columns { grid-template-columns: minmax(0, 1fr); }
+  .split { grid-template-rows: auto 1fr; }
+  .side { order: 1; border-right: 0; border-top: 1px solid var(--line); }
+  .board .os, .board .date { display: none; }
+}
+@media (max-width: 620px) {
+  .board .gpu { display: none; }
+  .board .rank { width: 36px; } .board .score { width: 100px; } .board .name { width: 30%; }
+  .board .track { display: none; }
+  .bar { grid-template-columns: 92px minmax(0, 1fr) 50px; }
+  .tests { width: 100%; }
+  .tests td { white-space: normal; }
+}

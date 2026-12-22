@@ -1,0 +1,13 @@
+{
+  "name": "ferrobench-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply ferrobench --local && wrangler dev",
+    "test": "node --test",
+    "deploy": "wrangler d1 migrations apply ferrobench --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.2"
+  }
+}
