@@ -31,6 +31,7 @@
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 
 use wgpu::util::DeviceExt;
 
@@ -413,6 +414,28 @@ pub(crate) fn wgsl_f32(v: f32) -> String {
     if s.contains('.') || s.contains('e') { format!("{s}f") } else { format!("{s}.0f") }
 }
 
+/// Most pieces one GPU job is split into.
+pub(crate) const MAX_PIECES: u32 = 64;
+
+/// How many submissions to split a job into, given its estimated duration.
+///
+/// Operating systems reset a GPU that is stuck on one job for too long
+/// (from about 0.6 s in Linux's Intel driver, 2 s on Windows). Slow GPUs
+/// need seconds for some of these workloads, so there the job is submitted
+/// in pieces of about 50 ms. The total work is the same. GPUs that finish
+/// well within the limit get one piece, so splitting never affects them.
+///
+/// Always a power of two, at most [`MAX_PIECES`].
+pub(crate) fn pieces_for(full_secs: f64) -> u32 {
+    const SINGLE_JOB_SECS: f64 = 0.3;
+    const PIECE_SECS: f64 = 0.05;
+    if full_secs <= SINGLE_JOB_SECS {
+        return 1;
+    }
+    let wanted = (full_secs / PIECE_SECS).ceil().min(MAX_PIECES as f64) as u32;
+    wanted.next_power_of_two()
+}
+
 const WG: u32 = 256;
 
 // --------------------------------------------------------------------------
@@ -425,7 +448,9 @@ const FMA_CHAINS: usize = 8;
 
 struct FmaState {
     pipeline: wgpu::ComputePipeline,
-    bind: wgpu::BindGroup,
+    /// One bind group per submission, each covering an equal slice of the
+    /// input and output (a single one covering everything on fast GPUs).
+    binds: Vec<wgpu::BindGroup>,
     params: wgpu::Buffer,
     output: wgpu::Buffer,
     input: Vec<f32>,
@@ -520,8 +545,47 @@ impl Benchmark for GpuFma {
         });
         let output = ctx.storage_buffer((n * 4) as u64, wgpu::BufferUsages::COPY_SRC);
         let params = ctx.uniform([FMA_ITERS, 0, 0, 0]);
-        let bind = ctx.bind(&pipeline, &[&inbuf, &output, &params]);
-        self.st = Some(FmaState { pipeline, bind, params, output, input, a, b });
+        let slices = |pieces: u32| -> Vec<wgpu::BindGroup> {
+            let layout = pipeline.get_bind_group_layout(0);
+            let len = (n * 4) as u64 / pieces as u64;
+            (0..pieces as u64)
+                .map(|i| {
+                    let slice = |buffer| {
+                        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer,
+                            offset: i * len,
+                            size: wgpu::BufferSize::new(len),
+                        })
+                    };
+                    ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &layout,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: slice(&inbuf) },
+                            wgpu::BindGroupEntry { binding: 1, resource: slice(&output) },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: params.as_entire_binding(),
+                            },
+                        ],
+                    })
+                })
+                .collect()
+        };
+        // Time a few small slices (the first only wakes the GPU up).
+        let probe = slices(MAX_PIECES);
+        let mut start = Instant::now();
+        for (i, bind) in probe[..5].iter().enumerate() {
+            if i == 1 {
+                start = Instant::now();
+            }
+            let mut enc = ctx.encoder();
+            ctx.dispatch(&mut enc, &pipeline, bind, FMA_INVOCATIONS / WG / MAX_PIECES);
+            ctx.submit_and_wait(enc).map_err(SetupError::Failed)?;
+        }
+        let full = start.elapsed().as_secs_f64() / 4.0 * MAX_PIECES as f64;
+        let binds = slices(pieces_for(full));
+        self.st = Some(FmaState { pipeline, binds, params, output, input, a, b });
         Ok(())
     }
 
@@ -539,9 +603,13 @@ impl Benchmark for GpuFma {
 
     fn run(&mut self) -> Result<(), String> {
         let st = self.st.as_ref().expect("setup");
-        let mut enc = self.ctx.encoder();
-        self.ctx.dispatch(&mut enc, &st.pipeline, &st.bind, FMA_INVOCATIONS / WG);
-        self.ctx.submit_and_wait(enc)
+        let groups = FMA_INVOCATIONS / WG / st.binds.len() as u32;
+        for bind in &st.binds {
+            let mut enc = self.ctx.encoder();
+            self.ctx.dispatch(&mut enc, &st.pipeline, bind, groups);
+            self.ctx.submit_and_wait(enc)?;
+        }
+        Ok(())
     }
 
     fn verify(&mut self) -> Result<(), String> {
@@ -605,6 +673,21 @@ struct BwState {
     initial: Vec<u32>,
     mul: [u32; 4],
     size: u64,
+    /// Passes per submission (all of them on fast GPUs).
+    batch: usize,
+}
+
+impl BwState {
+    /// Runs passes `from..to` as one submission and waits for it.
+    fn passes(&self, ctx: &GpuCtx, from: usize, to: usize) -> Result<(), String> {
+        let groups = (self.size / 16 / WG as u64) as u32;
+        let mut enc = ctx.encoder();
+        for p in from..to {
+            let bg = if p % 2 == 0 { &self.ab } else { &self.ba };
+            ctx.dispatch(&mut enc, &self.pipeline, bg, groups);
+        }
+        ctx.submit_and_wait(enc)
+    }
 }
 
 /// VRAM bandwidth test (ping-pong between two buffers).
@@ -676,7 +759,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
         let params = ctx.uniform([0; 4]);
         let ab = ctx.bind(&pipeline, &[&a, &b, &params]);
         let ba = ctx.bind(&pipeline, &[&b, &a, &params]);
-        self.st = Some(BwState { pipeline, ab, ba, params, pristine, a, initial, mul, size });
+        let mut st =
+            BwState { pipeline, ab, ba, params, pristine, a, initial, mul, size, batch: BW_PASSES };
+        // Time two passes (after two that wake the GPU up). `prepare`
+        // restores the buffers.
+        st.passes(ctx, 0, 2).map_err(SetupError::Failed)?;
+        let start = Instant::now();
+        st.passes(ctx, 0, 2).map_err(SetupError::Failed)?;
+        let full = start.elapsed().as_secs_f64() / 2.0 * BW_PASSES as f64;
+        st.batch = (BW_PASSES / pieces_for(full) as usize).max(1);
+        self.st = Some(st);
         Ok(())
     }
 
@@ -691,13 +783,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {{
 
     fn run(&mut self) -> Result<(), String> {
         let st = self.st.as_ref().expect("setup");
-        let groups = (st.size / 16 / WG as u64) as u32;
-        let mut enc = self.ctx.encoder();
-        for p in 0..BW_PASSES {
-            let bg = if p % 2 == 0 { &st.ab } else { &st.ba };
-            self.ctx.dispatch(&mut enc, &st.pipeline, bg, groups);
+        for from in (0..BW_PASSES).step_by(st.batch) {
+            st.passes(&self.ctx, from, from + st.batch)?;
         }
-        self.ctx.submit_and_wait(enc)
+        Ok(())
     }
 
     fn verify(&mut self) -> Result<(), String> {
@@ -852,7 +941,18 @@ impl std::fmt::Debug for GpuCtx {
 
 #[cfg(test)]
 mod tests {
-    use super::f16_to_f32;
+    use super::{MAX_PIECES, f16_to_f32, pieces_for};
+
+    #[test]
+    fn long_jobs_are_split() {
+        // The reference GPU (65 ms) and anything a few times slower: unsplit.
+        assert_eq!(pieces_for(0.065), 1);
+        assert_eq!(pieces_for(0.3), 1);
+        assert_eq!(pieces_for(0.31), 8);
+        assert_eq!(pieces_for(3.0), 64);
+        assert_eq!(pieces_for(1e9), MAX_PIECES);
+        assert!(MAX_PIECES.is_power_of_two());
+    }
 
     #[test]
     fn half_floats() {

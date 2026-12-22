@@ -40,8 +40,12 @@
 //!   of every frame stays the same.
 
 use std::sync::Arc;
+use std::time::Instant;
 
-use super::{FULLSCREEN_VS, GpuCtx, RENDER_HEIGHT, RENDER_WIDTH, software_note, wgsl_f32};
+use super::{
+    FULLSCREEN_VS, GpuCtx, MAX_PIECES, RENDER_HEIGHT, RENDER_WIDTH, pieces_for, software_note,
+    wgsl_f32,
+};
 use crate::harness::{BenchInfo, Benchmark, Group, SetupError, Unit};
 use crate::rng::Rng;
 
@@ -414,6 +418,57 @@ struct State {
     accum_view: wgpu::TextureView,
     accum_snapshot: wgpu::Texture,
     display_view: wgpu::TextureView,
+    /// Submissions the sprites of each frame are split into (1 on fast GPUs).
+    batches: u32,
+}
+
+impl State {
+    /// Submits what has been recorded so far, waits for it and starts a new
+    /// encoder.
+    fn flush(ctx: &GpuCtx, enc: &mut wgpu::CommandEncoder) -> Result<(), String> {
+        ctx.submit_and_wait(std::mem::replace(enc, ctx.encoder()))
+    }
+
+    /// Fades the accumulation buffer and adds every particle's sprite, using
+    /// the uniforms at `off`.
+    fn draw_sprites(
+        &self,
+        ctx: &GpuCtx,
+        enc: &mut wgpu::CommandEncoder,
+        off: u32,
+        batches: u32,
+    ) -> Result<(), String> {
+        let per_batch = PARTICLES / batches;
+        for b in 0..batches {
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.accum_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                if b == 0 {
+                    let k = DECAY as f64;
+                    pass.set_blend_constant(wgpu::Color { r: k, g: k, b: k, a: k });
+                    pass.set_pipeline(&self.decay);
+                    pass.draw(0..3, 0..1);
+                }
+                pass.set_pipeline(&self.sprites);
+                pass.set_bind_group(1, &self.bind_render, &[off]);
+                pass.draw(b * per_batch * 6..(b + 1) * per_batch * 6, 0..1);
+            }
+            if batches > 1 {
+                Self::flush(ctx, enc)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The particle-storm render test.
@@ -705,12 +760,7 @@ impl Benchmark for Particles {
         let display = ctx.render_target(DISP_FMT);
         let display_view = display.create_view(&Default::default());
 
-        let mut enc = ctx.encoder();
-        clear_pass(&mut enc, &accum_view);
-        ctx.submit_and_wait(enc).map_err(SetupError::Failed)?;
-
-        ctx.publish_preview("Particle storm", Some(display_view.clone()));
-        self.st = Some(State {
+        let mut st = State {
             physics,
             sprites,
             decay,
@@ -727,7 +777,20 @@ impl Benchmark for Particles {
             accum_view,
             accum_snapshot,
             display_view,
-        });
+            batches: 1,
+        };
+        // Time one frame's sprites in small batches, then start from black.
+        let floats = scene.frame(self.time, 0).to_floats();
+        ctx.queue.write_buffer(&st.uniforms, 0, bytemuck::cast_slice(&floats));
+        let mut enc = ctx.encoder();
+        let start = Instant::now();
+        st.draw_sprites(ctx, &mut enc, 0, MAX_PIECES).map_err(SetupError::Failed)?;
+        st.batches = pieces_for(start.elapsed().as_secs_f64());
+        clear_pass(&mut enc, &st.accum_view);
+        ctx.submit_and_wait(enc).map_err(SetupError::Failed)?;
+
+        ctx.publish_preview("Particle storm", Some(st.display_view.clone()));
+        self.st = Some(st);
         self.scene = Some(scene);
         Ok(())
     }
@@ -771,27 +834,10 @@ impl Benchmark for Particles {
                 pass.set_bind_group(0, &st.bind_compute, &off);
                 pass.dispatch_workgroups(PARTICLES / WG, 1, 1);
             }
-            {
-                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &st.accum_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
-                let k = DECAY as f64;
-                pass.set_blend_constant(wgpu::Color { r: k, g: k, b: k, a: k });
-                pass.set_pipeline(&st.decay);
-                pass.draw(0..3, 0..1);
-                pass.set_pipeline(&st.sprites);
-                pass.set_bind_group(1, &st.bind_render, &off);
-                pass.draw(0..PARTICLES * 6, 0..1);
+            if st.batches > 1 {
+                State::flush(&self.ctx, &mut enc)?;
             }
+            st.draw_sprites(&self.ctx, &mut enc, off[0], st.batches)?;
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
