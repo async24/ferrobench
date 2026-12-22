@@ -30,8 +30,9 @@
 //!   count, so skipped iterations are detected.
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use wgpu::util::DeviceExt;
 
@@ -70,6 +71,7 @@ pub struct GpuCtx {
     pub(crate) downlevel: wgpu::DownlevelFlags,
     pub(crate) features: wgpu::Features,
     preview: Mutex<Preview>,
+    longest_wait_ns: AtomicU64,
 }
 
 impl GpuCtx {
@@ -85,6 +87,7 @@ impl GpuCtx {
             limits: adapter.limits(),
             downlevel: adapter.get_downlevel_capabilities().flags,
             preview: Mutex::new(Preview::default()),
+            longest_wait_ns: AtomicU64::new(0),
         }
     }
 
@@ -153,6 +156,7 @@ impl GpuCtx {
                     limits,
                     downlevel,
                     preview: Mutex::new(Preview::default()),
+                    longest_wait_ns: AtomicU64::new(0),
                 })
             })
         });
@@ -169,10 +173,21 @@ impl GpuCtx {
     }
 
     pub(crate) fn wait(&self) -> Result<(), String> {
-        self.device
+        let start = Instant::now();
+        let result = self
+            .device
             .poll(wgpu::PollType::wait_indefinitely())
             .map(|_| ())
-            .map_err(|e| format!("GPU poll failed: {e}"))
+            .map_err(|e| format!("GPU poll failed: {e}"));
+        self.longest_wait_ns.fetch_max(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        result
+    }
+
+    /// The longest single wait for the GPU so far: an upper bound on how
+    /// long one job has kept it busy (operating systems reset a GPU that
+    /// is stuck on one job).
+    pub fn longest_wait(&self) -> Duration {
+        Duration::from_nanos(self.longest_wait_ns.load(Ordering::Relaxed))
     }
 
     pub(crate) fn submit_and_wait(&self, enc: wgpu::CommandEncoder) -> Result<(), String> {

@@ -28,6 +28,12 @@ All changes go through pull requests; `main` is protected and only
 accepts changes whose CI checks pass (build, tests, clippy and a smoke
 run on Linux, macOS and Windows, plus the docs build).
 
+CI also runs every GPU test on Mesa's software renderer and fails if a
+single GPU job takes too long, because operating systems reset slow GPUs
+that are stuck on one job. Linux releases are built against glibc 2.17
+(`.github/build-linux.sh`), and pull requests run that build on old
+distributions.
+
 1. Branch from `main` (`git switch -c my-change`), commit, push, and open
    a pull request (`gh pr create`).
 2. CI runs on the pull request. Fix anything it reports.
@@ -45,6 +51,7 @@ in the pull request.
 ```sh
 cargo build --release          # always benchmark release builds
 cargo test --release           # unit tests (fast; includes a small storage test in the temp dir)
+cargo test --release --test gpu -- --ignored --nocapture   # the real GPU tests, on your GPU
 cargo clippy --all-targets     # lints
 cargo doc --no-deps --open     # API documentation
 cargo build --no-default-features   # check the no-GPU, CLI-only build

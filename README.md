@@ -44,6 +44,18 @@ Prebuilt binaries for every merged change are on the
 | Windows x86_64 / ARM64 | `…-x86_64-pc-windows-msvc.zip` / `…-aarch64-pc-windows-msvc.zip` |
 | macOS Apple Silicon / Intel | `…-aarch64-apple-darwin.tar.gz` / `…-x86_64-apple-darwin.tar.gz` |
 
+Oldest supported systems:
+
+| System | x86_64 | ARM64 |
+|---|---|---|
+| Linux | glibc 2.17 (CentOS 7, Debian 8, Ubuntu 14.04) | the same |
+| Windows | Windows 10 | Windows 11 |
+| macOS | 10.12 | 11 |
+
+x86_64 is the main target; ARM64 builds are provided too. The GPU tests need
+a Vulkan, Metal, DirectX 12 or OpenGL driver and are skipped without one.
+Distributions without glibc, such as Alpine, have no prebuilt binaries.
+
 Each archive contains `ferrobench` (command line) and `ferrobench-gui`
 (desktop app). Check downloads against the release's `SHA256SUMS`. The
 macOS builds are not notarised: right-click → *Open* the first time, or
