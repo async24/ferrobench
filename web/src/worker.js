@@ -1,6 +1,8 @@
-// API of ferrobench.dev. Everything outside /api/ is a static file in public/.
+// The Worker behind ferrobench.dev: the API, and the pages (see pages.js).
+// Other files are served straight from public/.
 
 import reference from "./reference.json";
+import { findPage, render, sitemap } from "./pages.js";
 import { Rejected, cleanNickname, normalise, sha256, verify } from "./verify.js";
 
 const MAX_BODY = 512 * 1024;
@@ -101,19 +103,56 @@ async function run(id, raw, env) {
   return json({ entry, report: JSON.parse(report) });
 }
 
+async function page(url, env) {
+  const shell = await env.ASSETS.fetch(new URL("/index.html", url));
+  let found;
+  try {
+    found = await describe(url, env);
+  } catch (e) {
+    // Without the database, send the bare page; its script reports errors.
+    console.error(e);
+    return new Response(shell.body, { status: 503, headers: shell.headers });
+  }
+  return render(shell, found);
+}
+
+function describe(url, env) {
+  return findPage(url.pathname, {
+    top: async () => (await leaderboard(new URL("/", url), env).then((r) => r.json())).runs,
+    run: (id) => env.DB.prepare(`SELECT ${COLUMNS} FROM runs WHERE id = ? AND hidden = 0`).bind(id).first(),
+  });
+}
+
+async function siteMap(env) {
+  // A sitemap may list at most 50,000 addresses.
+  const { results } = await env.DB.prepare(
+    "SELECT id, submitted_at FROM runs WHERE workload = ? AND hidden = 0 ORDER BY submitted_at DESC LIMIT 49000",
+  )
+    .bind(reference.workload_version)
+    .all();
+  return new Response(sitemap(results), {
+    headers: { "content-type": "application/xml", "cache-control": "public, max-age=3600" },
+  });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (request.headers.get("x-forwarded-proto") === "http") {
+      url.protocol = "https:";
+      return Response.redirect(url.href, 301);
+    }
     try {
       if (url.pathname === "/api/submit") {
         if (request.method !== "POST") return json({ error: "Use POST." }, 405, { allow: "POST" });
         return await submit(request, env);
       }
-      if (request.method !== "GET") return json({ error: "Use GET." }, 405, { allow: "GET" });
+      if (!["GET", "HEAD"].includes(request.method)) return json({ error: "Use GET." }, 405, { allow: "GET, HEAD" });
       if (url.pathname === "/api/leaderboard") return await leaderboard(url, env);
       const m = /^\/api\/run\/([0-9a-f]{64})(\/report\.json)?$/.exec(url.pathname);
       if (m) return await run(m[1], Boolean(m[2]), env);
-      if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+      if (url.pathname === "/sitemap.xml") return await siteMap(env);
+      if (!url.pathname.startsWith("/api/")) return await page(url, env);
       return json({ error: "Not found." }, 404);
     } catch (e) {
       if (e instanceof Rejected) return json({ error: e.message }, 422);

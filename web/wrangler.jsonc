@@ -7,8 +7,9 @@
   "assets": {
     "directory": "public",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    // Pages go through the Worker, which fills in their content; files do not.
+    "html_handling": "none",
+    "run_worker_first": ["/*", "!/fonts/*", "!/*.js", "!/*.css", "!/*.svg", "!/*.png", "!/robots.txt"]
   },
   "d1_databases": [
     {
