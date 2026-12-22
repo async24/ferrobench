@@ -135,6 +135,12 @@ and crosses one city block every 16 frames (4 iterations), so the cost
 cycles with a short, fixed period. Particles respawn on a fixed, hash-driven schedule, so the
 cloud never collapses and every frame costs about the same.
 
+Operating systems reset a GPU that spends too long on one job. On GPUs that
+would need more than 0.3 s for a job (estimated in the untimed setup), it is
+therefore submitted in pieces of about 50 ms. The total work, shaders and
+verification are the same. Faster GPUs, including the reference GPU, always
+get the work in one piece.
+
 If no GPU adapter is found, or the binary was built without the `gpu`
 feature, the GPU category is **skipped** and the overall score is marked
 **partial**. Software adapters (e.g. llvmpipe) are reported with a note.

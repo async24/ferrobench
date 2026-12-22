@@ -26,9 +26,11 @@
 //! different on every run.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use super::{
-    FULLSCREEN_VS, GpuCtx, RENDER_HEIGHT, RENDER_WIDTH, f16_to_f32, software_note, wgsl_f32,
+    FULLSCREEN_VS, GpuCtx, MAX_PIECES, RENDER_HEIGHT, RENDER_WIDTH, f16_to_f32, pieces_for,
+    software_note, wgsl_f32,
 };
 use crate::harness::{BenchInfo, Benchmark, Group, SetupError, Unit};
 use crate::rng::Rng;
@@ -736,6 +738,51 @@ struct State {
     snapshot: wgpu::Texture,
     _display: wgpu::Texture,
     display_view: wgpu::TextureView,
+    /// Horizontal bands each frame is submitted in (1 on fast GPUs).
+    bands: u32,
+}
+
+impl State {
+    /// Renders frame `f` from history `cur` into the other one, in `bands`
+    /// submissions.
+    fn draw(&self, ctx: &GpuCtx, cur: usize, f: u32, bands: u32) -> Result<(), String> {
+        // Bands together cover every pixel, so there is nothing to clear.
+        let load =
+            if bands == 1 { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
+        let target = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            })
+        };
+        for b in 0..bands {
+            let mut enc = ctx.encoder();
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[
+                        target(&self.hist_views[1 - cur]),
+                        target(&self.display_view),
+                    ],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &self.binds[cur], &[(f as u64 * SLOT) as u32]);
+                if bands > 1 {
+                    let y = RENDER_HEIGHT * b / bands;
+                    let end = RENDER_HEIGHT * (b + 1) / bands;
+                    pass.set_scissor_rect(0, y, RENDER_WIDTH, end - y);
+                }
+                pass.draw(0..3, 0..1);
+            }
+            ctx.queue.submit([enc.finish()]);
+            if bands > 1 {
+                ctx.wait()?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The raymarched-scene render test.
@@ -889,8 +936,7 @@ impl Benchmark for Raymarch {
         }
         ctx.submit_and_wait(enc).map_err(SetupError::Failed)?;
 
-        ctx.publish_preview("Raymarched scene", Some(display_view.clone()));
-        self.st = Some(State {
+        let mut st = State {
             pipeline,
             uniforms,
             binds,
@@ -899,7 +945,17 @@ impl Benchmark for Raymarch {
             snapshot,
             _display: display,
             display_view,
-        });
+            bands: 1,
+        };
+        // Time one frame in small bands. The first timed frame overwrites it.
+        let floats = FrameParams::at(self.time, 0).to_floats();
+        ctx.queue.write_buffer(&st.uniforms, 0, bytemuck::cast_slice(&floats));
+        let start = Instant::now();
+        st.draw(ctx, 0, 0, MAX_PIECES).map_err(SetupError::Failed)?;
+        st.bands = pieces_for(start.elapsed().as_secs_f64());
+
+        ctx.publish_preview("Raymarched scene", Some(st.display_view.clone()));
+        self.st = Some(st);
         self.scene = Some(scene);
         self.cur = 0;
         Ok(())
@@ -929,37 +985,9 @@ impl Benchmark for Raymarch {
     fn run(&mut self) -> Result<(), String> {
         let st = self.st.as_ref().expect("setup");
         for f in 0..FRAMES {
-            let mut enc = self.ctx.encoder();
-            {
-                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: &st.hist_views[1 - self.cur],
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        }),
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: &st.display_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        }),
-                    ],
-                    ..Default::default()
-                });
-                pass.set_pipeline(&st.pipeline);
-                pass.set_bind_group(0, &st.binds[self.cur], &[(f as u64 * SLOT) as u32]);
-                pass.draw(0..3, 0..1);
-            }
-            // One submission per frame, like a real renderer.
-            self.ctx.queue.submit([enc.finish()]);
+            // One submission per frame, like a real renderer (more only on
+            // GPUs too slow for that).
+            st.draw(&self.ctx, self.cur, f, st.bands)?;
             self.cur = 1 - self.cur;
             self.ctx.frame_rendered();
         }
