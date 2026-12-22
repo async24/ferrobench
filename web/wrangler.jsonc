@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ferrobench",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "ferrobench.dev", "custom_domain": true }],
+  "assets": {
+    "directory": "public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ferrobench",
+      "database_id": "f1a1bf3c-bd59-4d7b-996d-f6cbf51a006c",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "ratelimits": [
+    { "name": "SUBMIT_LIMIT", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } }
+  ],
+  "vars": {
+    // Trusted report signing keys: { "<key id>": "<Ed25519 public key, hex>" }.
+    // Remove a key to stop accepting reports signed with it.
+    "PUBLIC_KEYS": { "00f45b27": "00f45b273be1d274429568aae9be202c662f30cee0b3d1fb51b95c9e241e6342" }
+  }
+}

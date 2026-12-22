@@ -16,6 +16,7 @@
 //! * [`score`] – reference values and geometric-mean scoring.
 //! * [`report`] – text and JSON output.
 //! * [`rng`] – the deterministic PRNG all workloads draw their inputs from.
+//! * `submit` – signed reports and leaderboard submission.
 //! * [`system`] – machine and build description for reports.
 //!
 //! ## Example
@@ -46,4 +47,6 @@ pub mod rng;
 pub mod runner;
 pub mod score;
 pub mod stats;
+#[cfg(feature = "submit")]
+pub mod submit;
 pub mod system;

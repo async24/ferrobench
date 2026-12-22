@@ -32,9 +32,11 @@ use eframe::wgpu;
 
 use ferrobench::bench::gpu::{GpuCtx, RENDER_HEIGHT, RENDER_WIDTH};
 use ferrobench::harness::{BenchInfo, Category, Group, Phase, Status, TestResult};
-use ferrobench::report::{Report, fmt_value, print_summary};
+use ferrobench::report::{Report, fmt_value, print_summary, to_json};
 use ferrobench::runner::{self, RunConfig, RunStart, SuiteObserver};
 use ferrobench::score::ScoreStatus;
+#[cfg(feature = "submit")]
+use ferrobench::submit;
 use ferrobench::system::{self, SystemInfo};
 
 const ACCENT: Color32 = Color32::from_rgb(255, 140, 40);
@@ -292,6 +294,85 @@ impl FpsMeter {
     }
 }
 
+/// The "Submit to leaderboard" row on the results screen.
+#[cfg(feature = "submit")]
+#[derive(Default)]
+struct Submission {
+    nickname: String,
+    pending: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    outcome: Option<Result<String, String>>,
+}
+
+#[cfg(feature = "submit")]
+impl Submission {
+    /// Forgets the last submission, but keeps the nickname.
+    fn reset(&mut self) {
+        self.pending = None;
+        self.outcome = None;
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, report: &Report) {
+        use std::sync::mpsc::{TryRecvError, channel};
+        if let Some(rx) = &self.pending {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.outcome = Some(outcome);
+                    self.pending = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.outcome = Some(Err("submission failed".into()));
+                    self.pending = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        let eligible = submit::eligible(report);
+        ui.horizontal(|ui| {
+            let open =
+                eligible.is_ok() && self.pending.is_none() && !matches!(self.outcome, Some(Ok(_)));
+            if ui.add_enabled(open, egui::Button::new("Submit to leaderboard")).clicked() {
+                let (tx, rx) = channel();
+                let (report, nickname) = (report.clone(), self.nickname.clone());
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(submit::submit(&report, &nickname));
+                    ctx.request_repaint();
+                });
+                self.outcome = None;
+                self.pending = Some(rx);
+            }
+            ui.add_enabled(
+                open,
+                egui::TextEdit::singleline(&mut self.nickname)
+                    .hint_text("nickname (optional)")
+                    .char_limit(submit::MAX_NICKNAME)
+                    .desired_width(180.0),
+            );
+            match (&eligible, &self.outcome) {
+                (Err(why), _) => {
+                    ui.label(RichText::new(why).color(DIM));
+                }
+                (_, Some(Ok(url))) => {
+                    ui.label(RichText::new("Submitted:").color(OK));
+                    ui.hyperlink(url);
+                }
+                (_, Some(Err(e))) => {
+                    ui.label(RichText::new(format!("Not submitted: {e}")).color(BAD));
+                }
+                _ if self.pending.is_some() => {
+                    ui.label(RichText::new("Submitting...").color(DIM));
+                }
+                _ => {
+                    ui.label(
+                        RichText::new("Publishes scores and system details on ferrobench.dev")
+                            .color(DIM),
+                    );
+                }
+            }
+        });
+    }
+}
+
 struct App {
     render_state: Option<egui_wgpu::RenderState>,
     gpu: Option<Arc<GpuCtx>>,
@@ -308,6 +389,8 @@ struct App {
     fps: FpsMeter,
     save_path: String,
     message: Option<(String, Color32)>,
+    #[cfg(feature = "submit")]
+    submission: Submission,
     args: Args,
     last_shot: Option<Instant>,
     shots: Arc<Mutex<u32>>,
@@ -343,6 +426,8 @@ impl App {
             fps: FpsMeter::default(),
             save_path: String::new(),
             message: None,
+            #[cfg(feature = "submit")]
+            submission: Submission::default(),
             args,
             last_shot: None,
             shots: Arc::new(Mutex::new(0)),
@@ -409,6 +494,8 @@ impl App {
         self.run = Some(Run { live, cancel, handle: Some(handle), started: Instant::now() });
         self.report = None;
         self.message = None;
+        #[cfg(feature = "submit")]
+        self.submission.reset();
         self.screen = Screen::Running;
     }
 
@@ -428,7 +515,7 @@ impl App {
                 .display()
                 .to_string();
             if let Some(path) = &self.args.json {
-                match serde_json::to_string_pretty(&report) {
+                match to_json(&report) {
                     Ok(json) => {
                         if let Err(e) = std::fs::write(path, json) {
                             eprintln!("ferrobench-gui: cannot write {}: {e}", path.display());
@@ -645,6 +732,11 @@ impl App {
                     ui.label(RichText::new(m).color(*c));
                 }
             });
+            #[cfg(feature = "submit")]
+            {
+                ui.add_space(4.0);
+                self.submission.show(ui, report);
+            }
             ui.add_space(4.0);
         });
 
@@ -685,10 +777,9 @@ impl App {
                 self.message = Some(("Summary copied".into(), OK));
             }
             Some(Action::Save) => {
-                let res =
-                    serde_json::to_string_pretty(report).map_err(|e| e.to_string()).and_then(|s| {
-                        std::fs::write(self.save_path.trim(), s).map_err(|e| e.to_string())
-                    });
+                let res = to_json(report).and_then(|s| {
+                    std::fs::write(self.save_path.trim(), s).map_err(|e| e.to_string())
+                });
                 self.message = Some(match res {
                     Ok(()) => ("Saved".into(), OK),
                     Err(e) => (format!("Save failed: {e}"), BAD),
