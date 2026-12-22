@@ -17,7 +17,7 @@ default = ["gpu", "gui", "submit"]
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 ## Graphical front-end (`ferrobench-gui`) built on egui/eframe. Shares the
 ## GPU device with the benchmarks so render tests are shown live.
-gui = ["gpu", "dep:eframe"]
+gui = ["gpu", "dep:eframe", "dep:winit"]
 
 ## Signed reports and submission to the leaderboard at ferrobench.dev.
 ## Nothing is sent unless the user asks for it.
@@ -40,6 +40,8 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # Pinned to the wgpu major version eframe uses, so the GUI and the benchmarks
 # share one GPU device.
 wgpu = { version = "30", optional = true }
+# The version eframe uses; the GUI creates the event loop itself.
+winit = { version = "0.30", optional = true, default-features = false }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11", "accesskit", "clipboard", "links"] }
 pollster = { version = "1.0", optional = true }
 bytemuck = { version = "1.25", optional = true }

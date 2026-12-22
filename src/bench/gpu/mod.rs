@@ -104,6 +104,63 @@ impl GpuCtx {
         adapter.features() & wgpu::Features::FLOAT32_BLENDABLE
     }
 
+    /// Opens `adapter` with everything the GPU tests can use.
+    pub async fn open_device(
+        adapter: &wgpu::Adapter,
+    ) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
+        let mut desc = wgpu::DeviceDescriptor {
+            label: Some("ferrobench"),
+            required_limits: Self::required_limits(adapter),
+            required_features: Self::required_features(adapter),
+            ..Default::default()
+        };
+        #[cfg(not(target_vendor = "apple"))]
+        if Self::has_unreported_float_blending(adapter) {
+            desc.required_features |= wgpu::Features::FLOAT32_BLENDABLE;
+            // SAFETY: the device is opened from this adapter's own handle,
+            // and the driver supports every requested feature: the adapter
+            // reports all but float blending, which was checked above.
+            unsafe {
+                let open = adapter.as_hal::<wgpu::hal::api::Gles>().map(|a| {
+                    wgpu::hal::Adapter::open(
+                        &*a,
+                        desc.required_features,
+                        &desc.required_limits,
+                        &desc.memory_hints,
+                    )
+                });
+                if let Some(Ok(open)) = open {
+                    return adapter.create_device_from_hal(open, &desc);
+                }
+            }
+            desc.required_features.remove(wgpu::Features::FLOAT32_BLENDABLE);
+        }
+        adapter.request_device(&desc).await
+    }
+
+    /// Whether the GPU can blend 32-bit float targets although wgpu does not
+    /// say so. wgpu never reports `FLOAT32_BLENDABLE` on OpenGL, but desktop
+    /// OpenGL has required it of every renderable float format since 3.0.
+    /// (OpenGL ES needs an extension for it, so ES is left alone.)
+    pub fn has_unreported_float_blending(adapter: &wgpu::Adapter) -> bool {
+        let info = adapter.get_info();
+        info.backend == wgpu::Backend::Gl
+            && !info.driver_info.contains("OpenGL ES")
+            && !adapter.features().contains(wgpu::Features::FLOAT32_BLENDABLE)
+            && adapter
+                .get_texture_format_features(wgpu::TextureFormat::Rgba32Float)
+                .allowed_usages
+                .contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+    }
+
+    /// Pretends vertex shaders cannot read storage buffers, as on some old
+    /// GPUs, so the fallback can be tested on any GPU.
+    #[doc(hidden)]
+    pub fn without_vertex_storage(mut self) -> Self {
+        self.downlevel -= wgpu::DownlevelFlags::VERTEX_STORAGE;
+        self
+    }
+
     /// A snapshot of the current preview frame.
     pub fn preview(&self) -> Preview {
         self.preview.lock().map(|p| p.clone()).unwrap_or_default()
@@ -139,13 +196,7 @@ impl GpuCtx {
                 let limits = adapter.limits();
                 let info = adapter.get_info();
                 let downlevel = adapter.get_downlevel_capabilities().flags;
-                let (device, queue) = adapter
-                    .request_device(&wgpu::DeviceDescriptor {
-                        label: Some("ferrobench"),
-                        required_limits: limits.clone(),
-                        required_features: GpuCtx::required_features(&adapter),
-                        ..Default::default()
-                    })
+                let (device, queue) = GpuCtx::open_device(&adapter)
                     .await
                     .map_err(|e| format!("cannot open GPU device: {e}"))?;
                 Ok(GpuCtx {

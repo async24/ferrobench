@@ -15,8 +15,11 @@
 //! offscreen target.
 //!
 //! Additive blending into a 32-bit float target needs the
-//! `FLOAT32_BLENDABLE` device feature (all current desktop GPUs have it).
-//! Without it the test is reported as unsupported. A half-float target
+//! `FLOAT32_BLENDABLE` device feature (all current desktop GPUs have it; on
+//! OpenGL, see [`GpuCtx::has_unreported_float_blending`]). Without it the
+//! test is reported as unsupported. Where vertex shaders cannot read storage
+//! buffers, the particles are drawn as instances from vertex buffers instead;
+//! on the reference GPU both ways score the same. A half-float target
 //! would be cheaper, but with this many overlapping sprites its rounding
 //! loses a large share of every contribution, so the image and its
 //! verification would both be wrong.
@@ -355,13 +358,27 @@ struct VOut {{
 @vertex
 fn vs_sprites(@builtin(vertex_index) vi: u32) -> VOut {{
     let i = vi / 6u;
-    let k = vi % 6u;
+    return sprite(vi % 6u, posr[i].xyz, velr[i].xyz);
+}}
+
+// The same for GPUs whose vertex shaders cannot read storage buffers: one
+// instance per particle, fed from vertex buffers.
+@vertex
+fn vs_sprites_instanced(
+    @builtin(vertex_index) k: u32,
+    @location(0) p: vec4<f32>,
+    @location(1) v: vec4<f32>,
+) -> VOut {{
+    return sprite(k, p.xyz, v.xyz);
+}}
+
+fn sprite(k: u32, p: vec3<f32>, v: vec3<f32>) -> VOut {{
     // Corners 0..3 = (-1,-1), (1,-1), (-1,1), (1,1); triangles 0-1-2, 2-1-3.
     let c = select(select(k, 2u, k == 3u), select(1u, 3u, k == 5u), k >= 4u);
     let off = vec2<f32>(select(-1.0, 1.0, (c & 1u) == 1u), select(-1.0, 1.0, (c & 2u) == 2u));
-    var clip = frr.vp * vec4<f32>(posr[i].xyz, 1.0);
+    var clip = frr.vp * vec4<f32>(p, 1.0);
     clip = vec4<f32>(clip.xy + off * (2.0 * RADIUS / RES) * clip.w, clip.zw);
-    let t = clamp(length(velr[i].xyz) / VMAX, 0.0, 1.0);
+    let t = clamp(length(v) / VMAX, 0.0, 1.0);
     var o: VOut;
     o.pos = clip;
     o.off = off;
@@ -418,6 +435,8 @@ struct State {
     accum_view: wgpu::TextureView,
     accum_snapshot: wgpu::Texture,
     display_view: wgpu::TextureView,
+    /// Particles are vertex buffers instead of storage buffers when drawn.
+    instanced: bool,
     /// Submissions the sprites of each frame are split into (1 on fast GPUs).
     batches: u32,
 }
@@ -461,7 +480,15 @@ impl State {
                 }
                 pass.set_pipeline(&self.sprites);
                 pass.set_bind_group(1, &self.bind_render, &[off]);
-                pass.draw(b * per_batch * 6..(b + 1) * per_batch * 6, 0..1);
+                if self.instanced {
+                    let bytes = u64::from(per_batch) * 16;
+                    let range = u64::from(b) * bytes..u64::from(b + 1) * bytes;
+                    pass.set_vertex_buffer(0, self.pos.slice(range.clone()));
+                    pass.set_vertex_buffer(1, self.vel.slice(range));
+                    pass.draw(0..6, 0..per_batch);
+                } else {
+                    pass.draw(b * per_batch * 6..(b + 1) * per_batch * 6, 0..1);
+                }
             }
             if batches > 1 {
                 Self::flush(ctx, enc)?;
@@ -554,11 +581,6 @@ impl Benchmark for Particles {
 
     fn setup(&mut self, rng: &mut Rng) -> Result<(), SetupError> {
         let ctx = &self.ctx;
-        if !ctx.downlevel.contains(wgpu::DownlevelFlags::VERTEX_STORAGE) {
-            return Err(SetupError::Unsupported(
-                "GPU/backend cannot read storage buffers in vertex shaders".into(),
-            ));
-        }
         if !ctx.features.contains(wgpu::Features::FLOAT32_BLENDABLE) {
             return Err(SetupError::Unsupported(
                 "GPU/backend cannot blend 32-bit float render targets".into(),
@@ -585,13 +607,12 @@ impl Benchmark for Particles {
                 storage_entry(2, cs, false),
             ],
         });
+        let instanced = !ctx.downlevel.contains(wgpu::DownlevelFlags::VERTEX_STORAGE);
+        let render_entries =
+            [uniform_entry(0, vs), storage_entry(1, vs, true), storage_entry(2, vs, true)];
         let bgl_render = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[
-                uniform_entry(0, vs),
-                storage_entry(1, vs, true),
-                storage_entry(2, vs, true),
-            ],
+            entries: if instanced { &render_entries[..1] } else { &render_entries },
         });
         let bgl_tex = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -621,6 +642,20 @@ impl Benchmark for Particles {
             compilation_options: Default::default(),
             cache: None,
         });
+        let attributes = [0, 1].map(|shader_location| {
+            [wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 0,
+                shader_location,
+            }]
+        });
+        let vertex_buffers = [0, 1].map(|i: usize| {
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 16,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &attributes[i],
+            })
+        });
         let render_pipeline = |label: &str,
                                layout: &wgpu::PipelineLayout,
                                vs: &str,
@@ -634,7 +669,7 @@ impl Benchmark for Particles {
                     module: &module,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: &[],
+                    buffers: if vs == "vs_sprites_instanced" { &vertex_buffers } else { &[] },
                 },
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
@@ -666,7 +701,7 @@ impl Benchmark for Particles {
         let sprites = render_pipeline(
             "particles-sprites",
             &layout(&[None, Some(&bgl_render)]),
-            "vs_sprites",
+            if instanced { "vs_sprites_instanced" } else { "vs_sprites" },
             "fs_sprites",
             ACCUM_FMT,
             Some(wgpu::BlendState { color: add, alpha: add }),
@@ -707,7 +742,12 @@ impl Benchmark for Particles {
                 contents: bytemuck::cast_slice(data),
                 usage: wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
+                    | wgpu::BufferUsages::COPY_DST
+                    | if instanced {
+                        wgpu::BufferUsages::VERTEX
+                    } else {
+                        wgpu::BufferUsages::empty()
+                    },
             })
         };
         let pos = particle_buffer(&init_pos);
@@ -733,19 +773,20 @@ impl Benchmark for Particles {
             offset: 0,
             size: wgpu::BufferSize::new((UNIFORM_FLOATS * 4) as u64),
         });
-        let particle_group = |layout: &wgpu::BindGroupLayout| {
+        let particle_group = |layout: &wgpu::BindGroupLayout, uniforms_only: bool| {
+            let entries = [
+                wgpu::BindGroupEntry { binding: 0, resource: ubind.clone() },
+                wgpu::BindGroupEntry { binding: 1, resource: pos.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: vel.as_entire_binding() },
+            ];
             d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: ubind.clone() },
-                    wgpu::BindGroupEntry { binding: 1, resource: pos.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: vel.as_entire_binding() },
-                ],
+                entries: if uniforms_only { &entries[..1] } else { &entries },
             })
         };
-        let bind_compute = particle_group(&bgl_compute);
-        let bind_render = particle_group(&bgl_render);
+        let bind_compute = particle_group(&bgl_compute, false);
+        let bind_render = particle_group(&bgl_render, instanced);
         let accum = ctx.render_target(ACCUM_FMT);
         let accum_view = accum.create_view(&Default::default());
         let accum_snapshot = ctx.render_target(ACCUM_FMT);
@@ -777,6 +818,7 @@ impl Benchmark for Particles {
             accum_view,
             accum_snapshot,
             display_view,
+            instanced,
             batches: 1,
         };
         // Time one frame's sprites in small batches, then start from black.

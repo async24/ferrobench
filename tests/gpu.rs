@@ -11,7 +11,7 @@
 
 #![cfg(feature = "gpu")]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferrobench::bench::gpu::GpuCtx;
@@ -29,7 +29,22 @@ impl SuiteObserver for Silent {}
 #[test]
 #[ignore = "needs a GPU"]
 fn gpu_tests_pass_without_long_jobs() {
-    let ctx = Arc::new(GpuCtx::new().expect("a GPU or software renderer"));
+    check(GpuCtx::new().expect("a GPU or software renderer"));
+}
+
+/// Old GPUs cannot read storage buffers in vertex shaders.
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_tests_pass_without_vertex_storage() {
+    check(GpuCtx::new().expect("a GPU or software renderer").without_vertex_storage());
+}
+
+/// Tests share the GPU, so only one may measure at a time.
+static GPU: Mutex<()> = Mutex::new(());
+
+fn check(ctx: GpuCtx) {
+    let _turn = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let ctx = Arc::new(ctx);
     println!("adapter: {}", ctx.name());
 
     let mut cfg = RunConfig::new(std::env::temp_dir());
