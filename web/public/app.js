@@ -1,6 +1,8 @@
 // The site's pages. All text from reports goes through textContent (`el`),
 // never through HTML.
 
+import { HOME_TITLE, SUBMIT_TITLE, runTitle, short } from "/names.js";
+
 const view = document.getElementById("view");
 const CATEGORIES = { overall: "Overall", cpu: "CPU", memory: "Memory", gpu: "GPU", storage: "Storage" };
 const GROUPS = {
@@ -33,12 +35,6 @@ function fmt(v) {
   return v.toFixed(v >= 1000 ? 0 : v >= 100 ? 1 : v >= 10 ? 2 : 3);
 }
 const score = (s) => (s === null ? "-" : s.toFixed(0));
-/** Shortens a CPU or GPU name for the table; the full one is in the tooltip. */
-const short = (name) => name
-  .replace(/\((R|TM|C)\)/gi, "")
-  .replace(/ (CPU )?@ [\d.]+ ?GHz| \d+-Core Processor| \((Vulkan|Metal|Dx12|Gl)\)$/gi, "")
-  .replace(/\s+/g, " ")
-  .trim();
 const date = (unix) => new Date(unix * 1000).toISOString().slice(0, 10);
 
 async function api(path, options) {
@@ -84,7 +80,7 @@ document.addEventListener("click", (e) => {
 // -- leaderboard ------------------------------------------------------------
 
 function leaderboardPage(token) {
-  document.title = "ferrobench leaderboard";
+  document.title = HOME_TITLE;
   const params = new URLSearchParams(location.search);
   let by = Object.hasOwn(CATEGORIES, params.get("by") ?? "") ? params.get("by") : "overall";
   let page = Math.max(Number.parseInt(params.get("page") ?? "1", 10) || 1, 1);
@@ -140,11 +136,11 @@ function leaderboardPage(token) {
           el("p", null, "Reports are signed by the app, and the server recalculates every score from the raw timings. Edited reports are rejected."),
         ),
         section("Get your score",
-          el("p", null, "Free and open source, for Linux, Windows and macOS."),
+          el("p", null, "ferrobench is a free, open-source benchmark for CPU, GPU, memory and storage. It runs on Linux, Windows and macOS."),
           el("a.button.primary", { href: "https://github.com/async24/ferrobench/releases/latest" }, "Download"),
         ),
       ),
-      el("div.content", null, section("Leaderboard", list)),
+      el("div.content", null, el("section", null, el("h1", null, "Benchmark leaderboard"), list)),
     ),
   );
   load();
@@ -189,13 +185,13 @@ function track(value, max) {
 // -- one run ----------------------------------------------------------------
 
 async function runPage(id, token) {
-  document.title = "ferrobench result";
-  view.replaceChildren(message("Loading..."));
+  // The first page already has content from the server; keep it until then.
+  if (token > 1) view.replaceChildren(message("Loading..."));
   let content;
   try {
     const { entry, report } = await api(`/api/run/${id}`);
     if (!isCurrent(token)) return;
-    document.title = `${entry.nickname}: ${score(entry.overall)} - ferrobench`;
+    document.title = runTitle(entry);
     content = result(entry, report);
   } catch (e) {
     content = message(e.message, "bad");
@@ -269,7 +265,7 @@ function result(entry, report) {
 // -- submitting -------------------------------------------------------------
 
 function submitPage() {
-  document.title = "Submit a result - ferrobench";
+  document.title = SUBMIT_TITLE;
   let file = null;
   const status = el("p", { role: "status" });
   const say = (text, cls = "dim") => { status.className = cls; status.textContent = text; };

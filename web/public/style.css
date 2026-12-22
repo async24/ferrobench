@@ -50,7 +50,7 @@ input:focus { border-color: var(--accent); }
 input::placeholder { color: #5a5a5a; opacity: 1; }
 
 /* A heading over a line, like `section()` in the app. */
-h2 { font-size: 17px; line-height: 20px; color: var(--strong); padding-bottom: 7px; margin-bottom: 7px; border-bottom: 1px solid var(--line); }
+h1, h2 { font-size: 17px; line-height: 20px; color: var(--strong); padding-bottom: 7px; margin-bottom: 7px; border-bottom: 1px solid var(--line); }
 section + section { margin-top: 16px; }
 section p + p, section p + .button, section p + button { margin-top: 7px; }
 
