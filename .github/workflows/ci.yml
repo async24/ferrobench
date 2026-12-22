@@ -43,6 +43,43 @@ jobs:
         # suite runs and verifies, not the scores.
         run: cargo run --release --locked --bin ferrobench -- cpu memory storage --quick --storage-size 128 --iterations 2
 
+  gpu:
+    name: GPU tests (software rendering)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Mesa's software renderer
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: Run every GPU test and check that no GPU job is too long
+        run: cargo test --release --locked --test gpu -- --ignored --nocapture
+
+  # Pull requests check the release build for old Linux systems. On main the
+  # release job itself does this.
+  old-linux:
+    name: old Linux (${{ matrix.target }})
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build against glibc 2.17
+        run: .github/build-linux.sh ${{ matrix.target }}
+      - name: Run on old distributions
+        run: |
+          for image in centos:7 ubuntu:18.04 debian:10; do
+            echo "== $image"
+            docker run --rm -v "$PWD/target/${{ matrix.target }}/release:/app:ro" -w /tmp "$image" \
+              sh -c '/app/ferrobench cpu memory storage --quick --iterations 1 --storage-size 64 && /app/ferrobench-gui --help'
+          done
+
   docs:
     runs-on: ubuntu-latest
     steps:
@@ -70,16 +107,14 @@ jobs:
   build-release:
     name: build ${{ matrix.target }}
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, docs, web]
+    needs: [test, gpu, docs, web]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Linux builds use the oldest supported Ubuntu, so the binaries
-          # link against an older glibc and run on more distributions.
-          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
-          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm }
           - { target: x86_64-pc-windows-msvc, runner: windows-latest }
           - { target: aarch64-pc-windows-msvc, runner: windows-11-arm }
           - { target: aarch64-apple-darwin, runner: macos-latest }
@@ -92,7 +127,12 @@ jobs:
           targets: ${{ matrix.target }}
       # No build cache here: it could leak the signing key to pull requests.
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          case "${{ matrix.target }}" in
+            *-linux-gnu) .github/build-linux.sh "${{ matrix.target }}" ;;
+            *) cargo build --release --locked --target "${{ matrix.target }}" ;;
+          esac
         env:
           # Lets these builds sign reports for the leaderboard (src/submit.rs).
           FERROBENCH_SIGNING_KEY: ${{ secrets.FERROBENCH_SIGNING_KEY }}
@@ -102,6 +142,10 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           name="ferrobench-${version}-build.${{ github.run_number }}-${{ matrix.target }}"
           mkdir -p "dist/$name"
+          if grep -aq "VCRUNTIME140.dll" "target/${{ matrix.target }}/release/ferrobench"*; then
+            echo "the program needs the Visual C++ Redistributable" >&2
+            exit 1
+          fi
           ext=""
           if [[ "${{ matrix.target }}" == *windows* ]]; then ext=".exe"; fi
           cp "target/${{ matrix.target }}/release/ferrobench$ext" \
