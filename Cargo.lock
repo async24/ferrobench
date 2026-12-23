@@ -1261,6 +1261,7 @@ dependencies = [
  "sysinfo",
  "ureq",
  "wgpu",
+ "winit",
 ]
 
 [[package]]

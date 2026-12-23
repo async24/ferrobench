@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, RichText, Sense, Stroke, pos2, vec2};
 use eframe::egui_wgpu::{self, WgpuSetup};
 use eframe::wgpu;
+use winit::event_loop::EventLoop;
 
 use ferrobench::bench::gpu::{GpuCtx, RENDER_HEIGHT, RENDER_WIDTH};
 use ferrobench::harness::{BenchInfo, Category, Group, Phase, Status, TestResult};
@@ -115,7 +116,7 @@ fn main() -> eframe::Result {
         }),
         ..egui_wgpu::WgpuSetupCreateNew::without_display_handle()
     };
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ferrobench")
             .with_inner_size([1280.0, 800.0])
@@ -127,7 +128,40 @@ fn main() -> eframe::Result {
         },
         ..Default::default()
     };
-    eframe::run_native("ferrobench", options, Box::new(|cc| Ok(Box::new(App::new(cc, args)))))
+    let event_loop = EventLoop::<eframe::UserEvent>::with_user_event().build()?;
+    if let Some(setup) = opengl_setup(&event_loop) {
+        options.wgpu_options.wgpu_setup = setup;
+    }
+    let mut app = eframe::create_native(
+        "ferrobench",
+        options,
+        Box::new(|cc| Ok(Box::new(App::new(cc, args)))),
+        &event_loop,
+    );
+    event_loop.run_app(&mut app)?;
+    Ok(())
+}
+
+/// Opens the GPU ourselves when it only has OpenGL and needs
+/// [`GpuCtx::open_device`]'s float blending; egui cannot do that. `None`
+/// leaves the choice of GPU to egui.
+fn opengl_setup(event_loop: &EventLoop<eframe::UserEvent>) -> Option<WgpuSetup> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let display = event_loop.owned_display_handle();
+        let instance = pollster::block_on(WgpuSetup::from_display_handle(display).new_instance());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .ok()?;
+        if !GpuCtx::has_unreported_float_blending(&adapter) {
+            return None;
+        }
+        let (device, queue) = pollster::block_on(GpuCtx::open_device(&adapter)).ok()?;
+        Some(WgpuSetup::Existing(egui_wgpu::WgpuSetupExisting { instance, adapter, device, queue }))
+    }))
+    .ok()
+    .flatten()
 }
 
 // ---------------------------------------------------------------------------
