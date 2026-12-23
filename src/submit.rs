@@ -191,5 +191,12 @@ mod tests {
         for (id, reference) in crate::score::REFERENCE {
             assert_eq!(tests[*id].as_f64(), Some(*reference), "{id}");
         }
+        // The server pins each test's work (web/src/verify.js), so every test
+        // needs a positive expected-work entry alongside its reference.
+        let work = v["work"].as_object().unwrap();
+        assert_eq!(work.len(), crate::score::REFERENCE.len());
+        for (id, _) in crate::score::REFERENCE {
+            assert!(work[*id].as_f64().is_some_and(|w| w > 0.0), "work for {id}");
+        }
     }
 }

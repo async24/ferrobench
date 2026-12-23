@@ -14,6 +14,22 @@ const GROUPS = {
   storage: "storage",
 };
 
+// Plausibility limits. A signature only proves a report came from an official
+// build (or someone who extracted its key); it cannot prove the numbers are
+// real. These limits let the server distrust the numbers directly. A report
+// that trips one is quarantined (hidden) for review, not rejected, so an
+// unusual but genuine machine is held rather than lost. See
+// docs/ANTI_GAMING.md.
+//
+// A score of 1000 is the reference machine; no real component is this many
+// times faster at general-purpose work.
+const MAX_SCORE = 100_000;
+// Multi-thread throughput cannot exceed single-thread throughput times the
+// thread count by more than this (allows some super-linear cache effects).
+const MT_EFFICIENCY = 4;
+// The four STREAM bandwidths cannot disagree by more than this factor.
+const STREAM_SPREAD = 8;
+
 /** A problem with the submission, safe to show to the user. */
 export class Rejected extends Error {}
 
@@ -55,11 +71,28 @@ async function verifySignature(text, publicKeys) {
   return keyId;
 }
 
-/** Recomputes every score from the raw samples and returns the totals. */
-function rescore(report) {
+/**
+ * Expected work for a test on this run's machine. The amount of work is
+ * fixed by the workload (see src/bench/*); only the multi-thread CPU tests
+ * scale, linearly, with the thread count. Pinning it removes the free
+ * variable a forger would otherwise inflate.
+ */
+function expectedWork(id, threads) {
+  const base = reference.work[id];
+  return id.startsWith("cpu.mt.") ? base * threads : base;
+}
+
+/**
+ * Recomputes every score from the raw samples and returns the totals. Pushes
+ * a reason onto `suspicions` for each plausibility limit the report trips;
+ * those do not reject it, they quarantine it (see worker.js).
+ */
+function rescore(report, suspicions) {
   const ids = Object.keys(reference.tests);
   need(Array.isArray(report.results) && report.results.length === ids.length, "The run is incomplete.");
+  const threads = report.system.logical_threads;
   const groups = {};
+  const throughputs = new Map();
   let measured = 0;
   for (const r of report.results) {
     const ref = Object.hasOwn(reference.tests, r.id) && reference.tests[r.id];
@@ -79,12 +112,32 @@ function rescore(report) {
     const throughput = r.work_per_run / median(samples);
     const score = (1000 * throughput) / ref;
     need(close(r.throughput, throughput) && close(r.score, score), `Test "${r.id}" does not match its samples.`);
+    // The workload is fixed, so the work must be exactly what it should be.
+    if (!close(r.work_per_run, expectedWork(r.id, threads))) {
+      suspicions.push(`"${r.id}" did not do the standard amount of work`);
+    }
+    if (score > MAX_SCORE) suspicions.push(`"${r.id}" scores an impossible ${score.toFixed(0)}`);
+    throughputs.set(r.id, throughput);
     const group = Object.keys(GROUPS).find((g) => r.id.startsWith(`${g}.`));
     (groups[group] ??= new Map()).set(r.id, score);
   }
   const seen = Object.values(groups).reduce((n, g) => n + g.size, 0);
   need(seen === ids.length, "The run is incomplete.");
   need(measured <= report.elapsed_secs, "The run is shorter than its own measurements.");
+
+  // Physical consistency across tests: a forger who bumps one number alone
+  // breaks these, because a real machine's numbers move together.
+  for (const k of ["sha256", "lz", "sieve", "matmul", "nbody", "sort", "parse"]) {
+    const st = throughputs.get(`cpu.st.${k}`);
+    const mt = throughputs.get(`cpu.mt.${k}`);
+    if (st > 0 && mt > st * threads * MT_EFFICIENCY) {
+      suspicions.push(`cpu.mt.${k} is faster than ${threads} threads could run it`);
+    }
+  }
+  const stream = ["mem.copy", "mem.scale", "mem.add", "mem.triad"].map((id) => throughputs.get(id));
+  if (stream.every((x) => x > 0) && Math.max(...stream) > STREAM_SPREAD * Math.min(...stream)) {
+    suspicions.push("the memory-bandwidth tests disagree by an implausible factor");
+  }
 
   const categories = {};
   for (const [group, scores] of Object.entries(groups)) {
@@ -112,6 +165,10 @@ export async function verify(text, publicKeys, now = Date.now() / 1000) {
     isText(system?.cpu, 200) && isText(system.gpu, 200) && isText(system.os, 200),
     "The system details are incomplete.",
   );
+  need(
+    Number.isInteger(system.logical_threads) && system.logical_threads >= 1 && system.logical_threads <= 4096,
+    "The thread count is implausible.",
+  );
   need(settings?.quick === false, "Quick runs cannot be submitted.");
   need(
     settings.harness?.fixed_iters === null && settings.threads === system.logical_threads && settings.storage_size_bytes === STORAGE_BYTES,
@@ -122,7 +179,9 @@ export async function verify(text, publicKeys, now = Date.now() / 1000) {
     Number.isInteger(report.timestamp_unix) && report.timestamp_unix <= now + 86400,
     "The run's date is in the future. Check this computer's clock.",
   );
-  return { keyId, report, scores: rescore(report) };
+  const suspicions = [];
+  const scores = rescore(report, suspicions);
+  return { keyId, report, scores, quarantine: suspicions.length ? suspicions.join("; ") : null };
 }
 
 /** Cleans up a nickname; an empty one becomes "anonymous". */

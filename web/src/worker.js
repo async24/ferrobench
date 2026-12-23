@@ -40,21 +40,31 @@ async function submit(request, env) {
 
   const nickname = cleanNickname(body.nickname);
   const text = normalise(body.report);
-  const { keyId, report, scores } = await verify(text, env.PUBLIC_KEYS);
+  const { keyId, report, scores, quarantine } = await verify(text, env.PUBLIC_KEYS);
   const id = await sha256(text);
   const flags = report.flags.length + report.results.reduce((n, r) => n + r.flags.length, 0);
+  // A quarantined run is stored hidden so it is still deduplicated and can be
+  // reviewed, but it never appears on the site until someone clears `hidden`.
   const { meta } = await env.DB.prepare(
     `INSERT INTO runs (id, submitted_at, run_at, nickname, key_id, workload, cpu, gpu, os,
-       overall, score_cpu, score_memory, score_gpu, score_storage, flags, report)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+       overall, score_cpu, score_memory, score_gpu, score_storage, flags, hidden, quarantine, report)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
   )
     .bind(
       id, Math.floor(Date.now() / 1000), report.timestamp_unix, nickname, keyId,
       report.build.workload_version, report.system.cpu, report.system.gpu, report.system.os,
-      scores.overall, scores.cpu, scores.memory, scores.gpu, scores.storage, flags, text,
+      scores.overall, scores.cpu, scores.memory, scores.gpu, scores.storage, flags,
+      quarantine ? 1 : 0, quarantine, text,
     )
     .run();
   if (!meta.changes) return json({ error: "This run has already been submitted." }, 409);
+  if (quarantine) {
+    console.warn(`quarantined ${id}: ${quarantine}`);
+    return json(
+      { error: "This result looks implausible, so it has been held for manual review. It will not appear on the leaderboard unless it is approved." },
+      202,
+    );
+  }
   return json({ id, url: `${new URL(request.url).origin}/run/${id}` }, 201);
 }
 
