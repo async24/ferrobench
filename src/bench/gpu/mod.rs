@@ -108,7 +108,7 @@ impl GpuCtx {
     pub async fn open_device(
         adapter: &wgpu::Adapter,
     ) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
-        let mut desc = wgpu::DeviceDescriptor {
+        let desc = wgpu::DeviceDescriptor {
             label: Some("ferrobench"),
             required_limits: Self::required_limits(adapter),
             required_features: Self::required_features(adapter),
@@ -116,7 +116,10 @@ impl GpuCtx {
         };
         #[cfg(not(target_vendor = "apple"))]
         if Self::has_unreported_float_blending(adapter) {
-            desc.required_features |= wgpu::Features::FLOAT32_BLENDABLE;
+            let desc = wgpu::DeviceDescriptor {
+                required_features: desc.required_features | wgpu::Features::FLOAT32_BLENDABLE,
+                ..desc.clone()
+            };
             // SAFETY: the device is opened from this adapter's own handle,
             // and the driver supports every requested feature: the adapter
             // reports all but float blending, which was checked above.
@@ -133,7 +136,6 @@ impl GpuCtx {
                     return adapter.create_device_from_hal(open, &desc);
                 }
             }
-            desc.required_features.remove(wgpu::Features::FLOAT32_BLENDABLE);
         }
         adapter.request_device(&desc).await
     }
