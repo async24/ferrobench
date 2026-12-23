@@ -181,6 +181,31 @@ only complete runs with the default settings, rejects storage results
 measured on a RAM disk or through the OS cache, and accepts each run once.
 Every entry shows its SHA-256 and offers the signed report for download.
 
+The signature has a hard limit: the key ships inside the binary, so it
+proves only that a report came from an official build (or from someone who
+extracted the key), **not** that the numbers are real. The server therefore
+does not trust the numbers. In `web/src/verify.js` it independently checks
+that:
+
+* **Each test did the fixed amount of work the workload defines.** The work
+  per run is deterministic (only the multi-thread CPU tests scale, linearly,
+  with the thread count), so it is pinned to a known value in
+  `reference.json`. Inflating it is the most direct forgery and this rejects
+  it outright.
+* **No score is physically implausible.** A score of 1000 is the reference
+  machine; nothing real is anywhere near 100× that.
+* **The results are mutually consistent.** Multi-thread throughput cannot
+  exceed single-thread throughput times the core count (beyond a small margin
+  for cache effects), and the four STREAM bandwidths must agree to within a
+  small factor.
+
+A report that trips any of these is **quarantined**: stored and deduplicated,
+available for review, but never shown on the leaderboard unless an operator
+clears `hidden`. Forging a convincing entry therefore means fabricating a
+whole machine whose ~28 numbers are internally consistent and physically
+plausible — not editing one figure. That is far harder, and still cannot be
+made impossible for a local, open-source benchmark (see below).
+
 ## Known limitations
 
 No user-space benchmark can be fully tamper-proof. ferrobench does **not**
@@ -189,9 +214,15 @@ defend against:
 * **A malicious OS, kernel or modified binary.** If the system lies about
   time or edits ferrobench's memory, all bets are off. Build from source.
 * **Extracting the signing key.** The key is inside the release binaries, so
-  a skilled reverse engineer can recover it and sign fake reports. The
-  signature stops edited files, not that. A leaked key can be revoked and
-  suspicious entries can be hidden (see `web/README.md`).
+  a reverse engineer can recover it (masking in `build.rs` only slows a scan,
+  it does not prevent it) and sign reports the server will accept as
+  "official". The signature stops edited files, not that. This is exactly why
+  the server does not trust the numbers in a signed report: the work,
+  plausibility and consistency checks in section 10 quarantine a forgery, and
+  a leaked key can still be revoked (see `web/README.md`). What those checks
+  cannot catch is a *modest, self-consistent* lie — someone with the key
+  claiming hardware a little faster than it is — which is why high ranks still
+  warrant human review.
 * **Executable-name detection.** Mitigated only by renaming the binary (see
   above).
 * **Genuine but narrow optimisation that also passes verification.** For

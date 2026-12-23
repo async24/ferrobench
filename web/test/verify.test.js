@@ -18,22 +18,52 @@ const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]
 const publicKey = hex(await crypto.subtle.exportKey("raw", pair.publicKey));
 const KEYS = { [publicKey.slice(0, 8)]: publicKey };
 
-/** A report in which every test scores 1000. */
+const THREADS = 8;
+/** Expected work matches verify.js: only cpu.mt.* scales with the threads. */
+const workOf = (id) => reference.work[id] * (id.startsWith("cpu.mt.") ? THREADS : 1);
+
+/** A genuine report in which every test scores 1000 (the reference machine). */
 function report() {
   return {
     seed: "00",
     timestamp_unix: 1_700_000_000,
     elapsed_secs: 1000,
     build: { version: "0.1.0", workload_version: reference.workload_version, profile: "release" },
-    system: { os: "Linux", cpu: "CPU", gpu: "GPU", logical_threads: 8 },
-    settings: { quick: false, threads: 8, storage_size_bytes: 512 * 2 ** 20, harness: { fixed_iters: null } },
-    results: Object.entries(reference.tests).map(([id, ref]) => ({
-      id, status: { state: "passed" }, verified: true, work_per_run: ref, samples_secs: [1.5, 1, 0.5, 1],
-      throughput: ref, score: 1000, flags: [], notes: [],
-    })),
+    system: { os: "Linux", cpu: "CPU", gpu: "GPU", logical_threads: THREADS },
+    settings: { quick: false, threads: THREADS, storage_size_bytes: 512 * 2 ** 20, harness: { fixed_iters: null } },
+    results: Object.entries(reference.tests).map(([id, ref]) => {
+      const work = workOf(id);
+      const m = work / ref; // the median sample time that makes throughput == ref
+      return {
+        id, status: { state: "passed" }, verified: true, work_per_run: work,
+        samples_secs: [m * 1.5, m, m * 0.5, m], throughput: ref, score: 1000, flags: [], notes: [],
+      };
+    }),
     summary: { overall: 1000 },
     flags: [],
   };
+}
+
+const GROUPS = { "cpu.st": "cpu", "cpu.mt": "cpu", mem: "memory", gpu: "gpu", storage: "storage" };
+const geomean = (xs) => Math.exp(xs.reduce((s, x) => s + Math.log(x), 0) / xs.length);
+/** Recomputes summary.overall the way verify.js does, so a mutated report
+ *  stays internally consistent and only trips the plausibility check tested. */
+function fixOverall(r) {
+  const groups = {};
+  for (const t of r.results) {
+    const g = Object.keys(GROUPS).find((k) => t.id.startsWith(`${k}.`));
+    (groups[g] ??= []).push(t.score);
+  }
+  const cats = {};
+  for (const [g, s] of Object.entries(groups)) (cats[GROUPS[g]] ??= []).push(geomean(s));
+  r.summary.overall = geomean(Object.values(cats).map(geomean));
+}
+/** Scales a test's work, throughput and score together (stays consistent). */
+function scale(r, id, factor) {
+  const t = r.results.find((x) => x.id === id);
+  t.work_per_run *= factor;
+  t.throughput *= factor;
+  t.score *= factor;
 }
 
 /** Signs like `sign` in src/submit.rs. */
@@ -46,9 +76,30 @@ const rejects = (text, pattern, keys = KEYS) =>
   assert.rejects(verify(text, keys), (e) => e instanceof Rejected && pattern.test(e.message));
 
 test("accepts a genuine report and recomputes its scores", async () => {
-  const { scores } = await verify(await sign(report()), KEYS);
+  const { scores, quarantine } = await verify(await sign(report()), KEYS);
   for (const s of Object.values(scores)) assert.ok(Math.abs(s - 1000) < 1e-6);
   assert.equal(Object.keys(scores).length, 5);
+  assert.equal(quarantine, null);
+});
+
+test("quarantines signed reports with implausible numbers", async () => {
+  // Each mutation keeps the report internally consistent (so it is not
+  // rejected outright) but trips a plausibility limit, so it is quarantined.
+  const check = async (mutate, pattern) => {
+    const r = report();
+    mutate(r);
+    fixOverall(r);
+    const { quarantine } = await verify(await sign(r), KEYS);
+    assert.ok(quarantine && pattern.test(quarantine), `expected ${pattern}, got ${quarantine}`);
+  };
+  // The million-fold spoof: impossible scores (and work that cannot be real).
+  await check((r) => r.results.forEach((t) => scale(r, t.id, 1e6)), /impossible/);
+  // One test claims it did less work than the fixed workload requires.
+  await check((r) => scale(r, "cpu.st.sieve", 0.5), /standard amount of work/);
+  // Multi-thread result faster than the thread count could ever run it.
+  await check((r) => scale(r, "cpu.mt.matmul", 100), /threads could run it/);
+  // One memory-bandwidth test wildly out of step with the others.
+  await check((r) => scale(r, "mem.copy", 50), /memory-bandwidth tests disagree/);
 });
 
 test("survives changed line endings", async () => {
